@@ -236,7 +236,18 @@ export default function InsightsClient({ transactions, categories, monthlySummar
       }))
   }, [transactions, expenses, catMap])
 
-  const chartSlices = byCategory.slice(0, 8)
+  // Categories tapped in the breakdown are left out of the donut, total and percentages
+  const [hidden, setHidden] = useState<Set<string>>(new Set())
+  const toggleHidden = (id: string) => setHidden(prev => {
+    const next = new Set(prev)
+    if (!next.delete(id)) next.add(id)
+    return next
+  })
+  const hiddenInMonth = byCategory.filter(c => hidden.has(c.id))
+  const visibleExpenses = expenses - hiddenInMonth.reduce((s, c) => s + c.value, 0)
+  const pctOfVisible = (value: number) => (visibleExpenses > 0 ? (value / visibleExpenses) * 100 : 0)
+  // All visible categories, so the donut total matches the breakdown
+  const chartSlices = byCategory.filter(c => !hidden.has(c.id)).map(c => ({ ...c, pct: pctOfVisible(c.value) }))
 
   const last6 = useMemo(() => {
     const idx = monthlySummary.findIndex(r => r.year === year && r.month === month)
@@ -401,35 +412,52 @@ export default function InsightsClient({ transactions, categories, monthlySummar
           {/* Category breakdown */}
           {byCategory.length > 0 && (
             <div className="rounded-[20px] p-5 animate-fade-up" style={{ background: 'var(--f-card-bg)', border: '1px solid var(--f-card-border)', animationDelay: '0.06s' }}>
-              <p className="text-[12px] font-black tracking-[3px] uppercase mb-4" style={{ color: 'var(--f-text-3)' }}>
-                Desglose
-              </p>
+              <div className="flex items-center justify-between mb-4">
+                <p className="text-[12px] font-black tracking-[3px] uppercase" style={{ color: 'var(--f-text-3)' }}>
+                  Desglose
+                </p>
+                {hiddenInMonth.length > 0 ? (
+                  <button onClick={() => setHidden(new Set())} className="text-[13px] font-black" style={{ color: 'var(--f-blue)' }}>
+                    Mostrar todas
+                  </button>
+                ) : (
+                  <p className="text-[12px] font-medium" style={{ color: 'var(--f-text-4)' }}>Toca para ocultar</p>
+                )}
+              </div>
               <div className="space-y-4">
                 {byCategory.map((item, i) => {
                   const d = getCategoryDisplay(catMap[item.id])
+                  const isHidden = hidden.has(item.id)
+                  const pct = isHidden ? 0 : pctOfVisible(item.value)
                   return (
                     <div key={item.id} className="animate-spring-in" style={{ animationDelay: `${i * 0.055}s` }}>
-                      <div className="flex items-center gap-3 mb-2">
+                      <button
+                        type="button"
+                        onClick={() => toggleHidden(item.id)}
+                        aria-pressed={isHidden}
+                        className="w-full text-left flex items-center gap-3 mb-2 transition-all active:scale-[0.98]"
+                        style={{ opacity: isHidden ? 0.35 : 1 }}
+                      >
                         <div className={`w-10 h-10 rounded-[12px] flex items-center justify-center flex-shrink-0 ${d.bg}`}>
-                          <i className={`${d.icon} ${d.color} text-sm`} />
+                          <i className={`${isHidden ? 'fa-solid fa-eye-slash' : d.icon} ${d.color} text-sm`} />
                         </div>
                         <div className="flex-1 min-w-0">
                           <div className="flex justify-between items-baseline">
                             <span className="text-[17px] font-bold truncate" style={{ color: 'var(--f-text)' }}>{d.name}</span>
-                            <span className="text-[17px] font-black tabular-nums ml-3 flex-shrink-0" style={{ color: 'var(--f-text)' }}>
+                            <span className="text-[17px] font-black tabular-nums ml-3 flex-shrink-0" style={{ color: 'var(--f-text)', textDecoration: isHidden ? 'line-through' : 'none' }}>
                               {formatCurrency(item.value, baseCurrency)} <span className="text-[10px] font-bold opacity-40">{baseCurrency}</span>
                             </span>
                           </div>
                           <div className="flex items-center gap-2 mt-1.5">
                             <div className="flex-1 h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--f-bg-input)' }}>
-                              <AnimatedBar pct={item.pct} color="var(--f-blue)" />
+                              <AnimatedBar pct={pct} color="var(--f-blue)" />
                             </div>
                             <span className="text-[13px] font-black tabular-nums flex-shrink-0" style={{ color: 'var(--f-blue)', minWidth: '2.5rem', textAlign: 'right' }}>
-                              {item.pct.toFixed(0)}%
+                              {pct.toFixed(0)}%
                             </span>
                           </div>
                         </div>
-                      </div>
+                      </button>
                       {i < byCategory.length - 1 && (
                         <div className="border-b" style={{ borderColor: 'var(--f-line-faint)', marginLeft: '52px' }} />
                       )}
