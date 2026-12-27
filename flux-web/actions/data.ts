@@ -1,5 +1,6 @@
 'use server'
 
+import { fetchAll } from '@/lib/fetchAll'
 import { createClient } from '@/lib/supabase/server'
 import { getMexicoNow } from '@/lib/utils'
 
@@ -15,11 +16,13 @@ export async function exportTransactionsCSV(): Promise<{ csv: string | null; err
   const isExpired = profile?.subscription_status === 'expired' || profile?.subscription_status === 'canceled'
   if (isExpired) return { csv: null, error: 'Función disponible solo para cuentas activas' }
 
-  const { data: transactions, error } = await supabase
+  const { data: transactions, error } = await fetchAll((a, b) => supabase
     .from('transactions')
     .select('*, categories(name), accounts!transactions_account_id_fkey(name)')
     .eq('user_id', user.id)
     .order('transaction_date', { ascending: false })
+    .order('id')
+    .range(a, b))
 
   if (error) return { csv: null, error: error.message }
 

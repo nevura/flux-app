@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
+import { fetchAll } from '@/lib/fetchAll'
 import { monthRange, effectiveExpenseAmount } from '@/lib/utils'
 import InsightsClient from '@/components/insights/InsightsClient'
 import type { Transaction, Category } from '@/lib/types'
@@ -59,10 +60,11 @@ export default function InsightsTab({ userId, active, refreshSignal }: Props) {
     // Run month-specific queries in parallel; history is fetched only once then cached
     const historyPromise = historyCache.current
       ? Promise.resolve(historyCache.current)
-      : supabase.from('transactions')
+      : fetchAll((a, b) => supabase.from('transactions')
           .select('type, amount, exchange_rate, transaction_date, exclude_mode, split_data')
           .eq('user_id', userId)
           .neq('type', 'TR-TRANSFER')
+          .order('id').range(a, b))
           .then(({ data }) => { historyCache.current = (data ?? []) as HistoryRow[]; return historyCache.current })
 
     const [{ data: txs }, { data: cats }, { data: profile }] = await Promise.all([

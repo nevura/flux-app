@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { createClient } from '@/lib/supabase/client'
+import { fetchAll } from '@/lib/fetchAll'
 import { currentYearMonth, monthRange, getMexicoNow } from '@/lib/utils'
 import DashboardClient from '@/components/dashboard/DashboardClient'
 import { generateSystemNotifications } from '@/actions/notifications'
@@ -72,7 +73,7 @@ export default function DashboardTab({ userId, fullName, email, active, refreshS
       supabase.from('scheduled_transactions').select('*').eq('user_id', userId).eq('status', 'ACTIVO'),
       supabase.from('budgets').select('*').eq('user_id', userId).eq('year', year).eq('month', month),
       supabase.from('credit_payments').select('*').eq('user_id', userId).eq('year', year).eq('month', month),
-      supabase.from('transactions').select('account_id,adjustment,type,amount,destination_account_id,destination_amount').eq('user_id', userId),
+      fetchAll((a, b) => supabase.from('transactions').select('account_id,adjustment,type,amount,destination_account_id,destination_amount').eq('user_id', userId).order('id').range(a, b)),
       supabase.from('profiles').select('default_monthly_budget, currency').eq('id', userId).single(),
     ])
 
