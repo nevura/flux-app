@@ -30,8 +30,8 @@ interface Props {
 type TxType = 'TR-GASTO' | 'TR-INGRESO' | 'TR-TRANSFER'
 
 const TYPE_CONFIG = {
-  'TR-GASTO':    { label: 'Gasto',          color: 'var(--f-expense)',  rawColor: '#FF453A', icon: 'fa-solid fa-arrow-up-right' },
-  'TR-INGRESO':  { label: 'Ingreso',         color: 'var(--f-income)',   rawColor: '#30D158', icon: 'fa-solid fa-arrow-down-left' },
+  'TR-GASTO':    { label: 'Gasto',          color: 'var(--f-expense)',  rawColor: '#FF453A', icon: 'fa-solid fa-arrow-up' },
+  'TR-INGRESO':  { label: 'Ingreso',         color: 'var(--f-income)',   rawColor: '#30D158', icon: 'fa-solid fa-arrow-down' },
   'TR-TRANSFER': { label: 'Transferencia',   color: 'var(--f-transfer)', rawColor: '#64D2FF', icon: 'fa-solid fa-shuffle' },
 }
 
@@ -656,6 +656,31 @@ export default function TransactionModal({ transaction, accounts, categories, pe
             </div>
             )}
 
+            {/* Account — next to the amount, since it sets the currency */}
+            {type !== 'TR-TRANSFER' && (
+            <div>
+              <p className="text-[11px] font-black tracking-[2px] uppercase mb-2" style={{ color: 'var(--f-text-4)' }}>
+                {iOweEnabled ? 'Pagaré con' : 'Cuenta'}
+              </p>
+              <select
+                value={accId}
+                onChange={e => setAccId(e.target.value)}
+                className="w-full rounded-[14px] px-4 py-3 text-[16px] font-bold outline-none appearance-none"
+                style={{
+                  background: 'var(--f-bg-input)',
+                  border: `1px solid color-mix(in srgb, ${cfg.rawColor} 35%, transparent)`,
+                  color: 'var(--f-text)',
+                  colorScheme: 'dark',
+                }}
+              >
+                <option value="">Seleccionar cuenta</option>
+                {accounts.map(acc => (
+                  <option key={acc.id} value={acc.id}>{acc.name} · {acc.currency ?? 'MXN'}</option>
+                ))}
+              </select>
+            </div>
+            )}
+
             {/* Conversion — right under the amount it converts */}
             {type !== 'TR-TRANSFER' && needsExchangeRate && (
               <div className="space-y-2">
@@ -745,32 +770,6 @@ export default function TransactionModal({ transaction, accounts, categories, pe
                   })}
                 </div>
               </div>
-            )}
-
-            {/* Account */}
-            {type !== 'TR-TRANSFER' && (
-            <div>
-              <p className="text-[11px] font-black tracking-[2px] uppercase mb-2" style={{ color: 'var(--f-text-4)' }}>
-                {iOweEnabled ? 'Pagaré con' : 'Cuenta'}
-              </p>
-              <select
-                value={accId}
-                onChange={e => setAccId(e.target.value)}
-                className="w-full rounded-[14px] px-4 py-3 text-[16px] font-bold outline-none appearance-none"
-                style={{
-                  background: 'var(--f-bg-input)',
-                  border: `1px solid color-mix(in srgb, ${cfg.rawColor} 35%, transparent)`,
-                  color: 'var(--f-text)',
-                  colorScheme: 'dark',
-                }}
-              >
-                <option value="">Seleccionar cuenta</option>
-                {accounts.map(acc => (
-                  <option key={acc.id} value={acc.id}>{acc.name} · {acc.currency ?? 'MXN'}</option>
-                ))}
-              </select>
-            </div>
-
             )}
 
             {/* Date — overflow-hidden on wrapper forces the native datetime-local to stay within bounds on iOS */}

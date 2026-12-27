@@ -222,6 +222,7 @@ export interface CreditPayment {
   amount: number
   payment_type: 'transfer' | 'deposit'
   source_account_id: string | null
+  transaction_id: string | null
   notes: string | null
   paid_at: string
   created_at: string

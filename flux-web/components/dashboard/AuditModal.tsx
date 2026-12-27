@@ -33,7 +33,9 @@ interface PendingItem {
 
 const SCHEDULED_DAYS_AHEAD = 7
 
-async function loadPending(accountIds: string[]): Promise<PendingItem[]> {
+async function loadPending(accounts: AccountWithBalance[]): Promise<PendingItem[]> {
+  const accountIds = accounts.map(a => a.id)
+  const rateOf = (id: string) => accounts.find(a => a.id === id)?.display_exchange_rate ?? 1
   const supabase = createClient()
   const ids = accountIds.join(',')
   const touches = `account_id.in.(${ids}),destination_account_id.in.(${ids})`
@@ -67,7 +69,7 @@ async function loadPending(accountIds: string[]): Promise<PendingItem[]> {
     const effects: Record<string, number> = {
       [s.account_id]: s.type === 'TR-INGRESO' ? Number(s.amount) : -Number(s.amount),
     }
-    if (s.type === 'TR-TRANSFER' && s.destination_account_id) effects[s.destination_account_id] = Number(s.amount)
+    if (s.type === 'TR-TRANSFER' && s.destination_account_id) effects[s.destination_account_id] = Math.round(Number(s.amount) * rateOf(s.account_id) / rateOf(s.destination_account_id) * 100) / 100
     return { id: s.id, kind: 'scheduled' as const, name: s.name, date: s.next_charge_date, effects }
   })
 
@@ -90,7 +92,7 @@ export default function AuditModal({ accounts, onClose }: Props) {
   const [applied, setApplied] = useState<Set<string>>(new Set())
 
   useEffect(() => {
-    loadPending(accounts.map(a => a.id))
+    loadPending(accounts)
       .then(setPending)
       .catch(() => toast.error('No se pudieron cargar los pendientes. Cierra e intenta de nuevo.'))
     // Load once per opening: accounts is a new array on every dashboard reload

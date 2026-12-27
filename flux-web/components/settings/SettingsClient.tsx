@@ -1315,8 +1315,8 @@ function evalExpr(s: string): number {
 }
 
 const TYPE_CONFIG = {
-  'TR-GASTO': { label: 'Gasto', color: '#FF453A', icon: 'fa-solid fa-arrow-up-right' },
-  'TR-INGRESO': { label: 'Ingreso', color: '#30D158', icon: 'fa-solid fa-arrow-down-left' },
+  'TR-GASTO': { label: 'Gasto', color: '#FF453A', icon: 'fa-solid fa-arrow-up' },
+  'TR-INGRESO': { label: 'Ingreso', color: '#30D158', icon: 'fa-solid fa-arrow-down' },
   'TR-TRANSFER': { label: 'Transferencia', color: '#64D2FF', icon: 'fa-solid fa-shuffle' },
 }
 

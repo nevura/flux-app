@@ -9,6 +9,7 @@ import { MONTHS_ES } from '@/lib/constants'
 import { saveBudget, chargeScheduled, saveCreditPayment, deleteCreditPayment } from '@/actions/config'
 import type { AccountWithBalance, Transaction, Category, ScheduledTransaction, Budget, CreditPayment } from '@/lib/types'
 import AuditModal from './AuditModal'
+import { useCardFx } from './CardFx'
 import BudgetHistoryModal from './BudgetHistoryModal'
 import { useCountUp, useAnimatedWidth } from '@/lib/hooks'
 import NotificationBell from '@/components/notifications/NotificationBell'
@@ -223,6 +224,12 @@ export default function DashboardClient({ user, accounts, transactions, loadedFr
 
   const creditPayMap = useMemo(() => Object.fromEntries(creditPayments.map(p => [p.account_id, p])), [creditPayments])
   const nonTdcAccounts = useMemo(() => accounts.filter(a => a.payment_method_id !== 'MP-TDC'), [accounts])
+  const cardFx = useCardFx(
+    tdcModal,
+    tdcPayType === 'transfer' ? accounts.find(a => a.id === tdcSource) : undefined,
+    tdcAmount,
+    tdcModal ? creditPayMap[tdcModal.id] : undefined,
+  )
   // Show only unpaid TDC cards, sorted by payment_day ascending (overdue first)
   const creditCards = useMemo(() =>
     accounts
@@ -318,6 +325,7 @@ export default function DashboardClient({ user, accounts, transactions, loadedFr
 
   function openTdcModal(acc: AccountWithBalance) {
     const existing = creditPayMap[acc.id]
+    cardFx.reset()
     setTdcAmount(existing ? String(existing.amount) : '')
     setTdcPayType(existing?.payment_type ?? 'transfer')
     setTdcSource(existing?.source_account_id ?? nonTdcAccounts[0]?.id ?? '')
@@ -328,8 +336,10 @@ export default function DashboardClient({ user, accounts, transactions, loadedFr
     const amt = parseFloat(tdcAmount)
     if (!tdcModal || isNaN(amt) || amt <= 0) { toast.error('Ingresa un monto válido'); return }
     if (tdcPayType === 'transfer' && !tdcSource) { toast.error('Selecciona la cuenta origen'); return }
+    if (cardFx.cross && !cardFx.sourceAmount) { toast.error('Indica cuánto sale de la cuenta origen'); return }
     startTdc(async () => {
       const res = await saveCreditPayment({
+        source_amount: cardFx.cross ? cardFx.sourceAmount : undefined,
         account_id: tdcModal.id,
         year,
         month,
@@ -842,7 +852,7 @@ export default function DashboardClient({ user, accounts, transactions, loadedFr
                         <p className="text-[13px]" style={{ color: 'var(--f-transfer)' }}>Omitido este mes</p>
                       ) : isPaid ? (
                         <p className="text-[13px] truncate" style={{ color: 'var(--f-income)' }}>
-                          {formatCurrency(payment.amount)} · {payment.payment_type === 'transfer'
+                          {formatCurrency(payment.amount, acc.currency ?? baseCurrency)} · {payment.payment_type === 'transfer'
                             ? (sourceAcc ? `de ${sourceAcc.name}` : 'Transferencia')
                             : 'Depósito directo'}
                         </p>
@@ -961,7 +971,7 @@ export default function DashboardClient({ user, accounts, transactions, loadedFr
               {/* Amount */}
               <div>
                 <p className="text-[12px] font-black tracking-[2px] uppercase mb-2" style={{ color: 'var(--f-text-3)' }}>
-                  Monto pagado
+                  Monto pagado{isMultiCurrency ? ` · ${tdcModal.currency ?? 'MXN'}` : ''}
                 </p>
                 <input
                   type="number"
@@ -1019,7 +1029,7 @@ export default function DashboardClient({ user, accounts, transactions, loadedFr
                         <div className="flex-1 min-w-0 text-left">
                           <p className="text-[15px] font-bold truncate" style={{ color: 'var(--f-text)' }}>{a.name}</p>
                           <p className="text-[13px] tabular-nums" style={{ color: 'var(--f-text-3)' }}>
-                            {formatCurrency(a.balance)}
+                            {formatCurrency(a.balance, a.currency ?? baseCurrency)}{isMultiCurrency ? ` ${a.currency ?? 'MXN'}` : ''}
                           </p>
                         </div>
                         {tdcSource === a.id && (
@@ -1030,6 +1040,8 @@ export default function DashboardClient({ user, accounts, transactions, loadedFr
                   </div>
                 </div>
               )}
+
+              {cardFx.fields}
 
               {/* Save */}
               <button

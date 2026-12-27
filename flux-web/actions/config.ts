@@ -4,6 +4,7 @@ import { revalidatePath } from 'next/cache'
 import { createClient } from '@/lib/supabase/server'
 import { generateCategoryId, generateAccountId, adjustmentFor, getMexicoNow } from '@/lib/utils'
 import type { Category, Account, ScheduledTransaction, UserCategoryPreference } from '@/lib/types'
+import { destinationAmount } from '@/lib/transferAmount'
 
 // ── Categories ────────────────────────────────────────────────────────────────
 
@@ -311,6 +312,9 @@ export async function chargeScheduled(id: string, skip: boolean) {
       category_id: sched.category_id ?? null,
       account_id: sched.account_id,
       destination_account_id: sched.destination_account_id ?? null,
+      destination_amount: sched.type === 'TR-TRANSFER' && sched.destination_account_id
+        ? await destinationAmount(supabase, amount, sched.account_id, sched.destination_account_id, today)
+        : null,
       transaction_date: today,
       is_validated: true,
       scheduled_id: id,
@@ -359,11 +363,35 @@ export async function saveCreditPayment(data: {
   amount: number
   payment_type: 'transfer' | 'deposit'
   source_account_id?: string | null
+  source_amount?: number // what left the source account, when its currency differs from the card's
   notes?: string
 }) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return { error: 'No autorizado' }
+
+  const { source_amount, ...payment } = data // `amount` is always in the card's currency
+  const isTransfer = data.payment_type === 'transfer' && !!data.source_account_id && data.amount > 0
+
+  let cross = false
+  let tdcName = 'TDC'
+  let sourceRate: number | undefined
+  if (isTransfer) {
+    const [{ data: accs }, { data: profile }] = await Promise.all([
+      supabase.from('accounts').select('id, name, currency').eq('user_id', user.id)
+        .in('id', [data.account_id, data.source_account_id!]),
+      supabase.from('profiles').select('currency').eq('id', user.id).single(),
+    ])
+    const card = accs?.find(a => a.id === data.account_id)
+    const source = accs?.find(a => a.id === data.source_account_id)
+    if (!card || !source) return { error: 'Cuenta no encontrada' }
+    tdcName = card.name
+    cross = card.currency !== source.currency
+    if (cross && !(source_amount && source_amount > 0)) return { error: `Falta el monto en ${source.currency}` }
+    // The real rate of this payment, when it can be read from the two amounts
+    const base = profile?.currency ?? 'MXN'
+    if (cross && source.currency !== base && card.currency === base) sourceRate = data.amount / source_amount!
+  }
 
   // Delete any previous transaction linked to this payment before upserting
   const { data: existing } = await supabase
@@ -382,10 +410,8 @@ export async function saveCreditPayment(data: {
   let transaction_id: string | null = null
 
   // When paying by transfer, create a real transaction so the source account balance decreases
-  if (data.payment_type === 'transfer' && data.source_account_id && data.amount > 0) {
-    const { data: acc } = await supabase
-      .from('accounts').select('name').eq('id', data.account_id).single()
-    const tdcName = acc?.name ?? 'TDC'
+  if (isTransfer) {
+    const sent = cross ? source_amount! : data.amount
     const today = getMexicoNow().slice(0, 10)
 
     const { data: tx, error: txErr } = await supabase
@@ -394,10 +420,12 @@ export async function saveCreditPayment(data: {
         user_id: user.id,
         concept: `Pago ${tdcName}`,
         type: 'TR-TRANSFER',
-        amount: data.amount,
-        adjustment: -data.amount,
-        account_id: data.source_account_id,
+        amount: sent,
+        adjustment: -sent,
+        ...(sourceRate ? { exchange_rate: sourceRate } : {}),
+        account_id: data.source_account_id!,
         destination_account_id: data.account_id,
+        destination_amount: cross ? data.amount : null,
         transaction_date: today,
         is_validated: true,
       })
@@ -409,7 +437,7 @@ export async function saveCreditPayment(data: {
   }
 
   const { error } = await supabase.from('credit_payments').upsert(
-    { ...data, user_id: user.id, transaction_id },
+    { ...payment, user_id: user.id, transaction_id },
     { onConflict: 'user_id,account_id,year,month' },
   )
   if (error) return { error: error.message }

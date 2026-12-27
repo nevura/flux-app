@@ -6,6 +6,7 @@ import { fetchAndStoreDailyRates } from '@/actions/exchangeRates'
 import { notify, fetchExistingSourceKeys } from '@/lib/notify'
 import { getStripe, periodEnd } from '@/lib/stripe'
 import { GRACE_DAYS } from '@/lib/subscriptionStatus'
+import { destinationAmount } from '@/lib/transferAmount'
 
 export const maxDuration = 60
 
@@ -69,6 +70,7 @@ export async function GET(request: Request) {
         }
         if (s.type === 'TR-TRANSFER') {
           txData.destination_account_id = s.destination_account_id
+          txData.destination_amount = await destinationAmount(admin, Number(s.amount), s.account_id, s.destination_account_id, s.next_charge_date)
         }
 
         const { error: txErr } = await (admin.from('transactions') as any).insert(txData)
