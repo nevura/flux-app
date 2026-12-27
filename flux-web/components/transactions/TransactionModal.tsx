@@ -13,6 +13,7 @@ import { useBottomSheetSwipe } from '@/lib/hooks/useBottomSheetSwipe'
 import { useBodyScrollLock } from '@/lib/hooks/useBodyScrollLock'
 import type { Transaction, AccountWithBalance, Category, Person, SplitData, UserCategoryPreference } from '@/lib/types'
 import ModalTip from './ModalTip'
+import { MoneyBox, RateStep } from './FxFields'
 
 interface Props {
   transaction: Transaction | null
@@ -104,7 +105,8 @@ export default function TransactionModal({ transaction, accounts, categories, pe
   const [originalCurrency, setOriginalCurrency] = useState<string>(
     transaction?.original_currency ?? (isEdit ? accountCurrency : (travelModeCurrency ?? accountCurrency))
   )
-  const isOriginalMode = originalCurrency !== accountCurrency
+  // Transfers are always typed in the source account's currency
+  const isOriginalMode = type !== 'TR-TRANSFER' && originalCurrency !== accountCurrency
   const needsExchangeRate = isCrossCurrencyTransfer || isOriginalMode || accountCurrency !== baseCurrency
   const displayCurrency = isOriginalMode ? originalCurrency : accountCurrency
   const currencyPrefix = ({ EUR: '€', GBP: '£', JPY: '¥', BRL: 'R$', KRW: '₩', INR: '₹', IDR: 'Rp', MYR: 'RM', THB: '฿', PHP: '₱', ILS: '₪', TRY: '₺' } as Record<string, string>)[displayCurrency] ?? (displayCurrency !== 'MXN' ? displayCurrency : '$')
@@ -118,6 +120,17 @@ export default function TransactionModal({ transaction, accounts, categories, pe
       : String(selectedAccount?.display_exchange_rate ?? 1)
   )
   const [fxRateSource, setFxRateSource] = useState<'historical' | 'account' | 'manual'>('account')
+  // The converted amount as the bank shows it (destination, or account currency). null = amount × rate
+  const [bankAmount, setBankAmount] = useState<string | null>(() => {
+    if (transaction?.destination_amount != null) return String(transaction.destination_amount)
+    if (transaction?.original_amount != null && transaction.original_currency && transaction.original_currency !== accountCurrency) {
+      return String(transaction.amount)
+    }
+    return null
+  })
+  // What's being typed in the rate field, with the direction it was shown in
+  const [rateDraft, setRateDraft] = useState<{ text: string; inverted: boolean } | null>(null)
+  const [rateNonce, setRateNonce] = useState(0)
   const userEditedRateRef = useRef(false)
   const userEditedCurrencyRef = useRef(false)
   const isFirstAccountMount = useRef(true)
@@ -133,6 +146,7 @@ export default function TransactionModal({ transaction, accounts, categories, pe
     if (isFirstAccountMount.current) { isFirstAccountMount.current = false; return }
     const acc = accounts.find(a => a.id === accId)
     userEditedRateRef.current = false
+    setBankAmount(null)
     if (!userEditedCurrencyRef.current) {
       setOriginalCurrency(acc?.currency ?? 'MXN')
       setExchangeRate(String(acc?.display_exchange_rate ?? 1))
@@ -148,13 +162,15 @@ export default function TransactionModal({ transaction, accounts, categories, pe
     const dateStr = date.slice(0, 10)
     const fromCcy = isCrossCurrencyTransfer ? accountCurrency : isOriginalMode ? originalCurrency : accountCurrency
     const toCcy   = isCrossCurrencyTransfer ? destCurrency    : isOriginalMode ? accountCurrency  : baseCurrency
+    let stale = false
     getExchangeRateForDate(fromCcy, toCcy, dateStr).then(rate => {
-      if (rate != null && !userEditedRateRef.current) {
+      if (!stale && rate != null && !userEditedRateRef.current) {
         setExchangeRate(String(rate))
         setFxRateSource('historical')
       }
     })
-  }, [date, accountCurrency, baseCurrency, originalCurrency, needsExchangeRate, isOriginalMode, isCrossCurrencyTransfer, destCurrency]) // eslint-disable-line react-hooks/exhaustive-deps
+    return () => { stale = true }
+  }, [date, accId, destId, rateNonce, accountCurrency, baseCurrency, originalCurrency, needsExchangeRate, isOriginalMode, isCrossCurrencyTransfer, destCurrency]) // eslint-disable-line react-hooks/exhaustive-deps
   type ExcludeMode = 'none' | 'all' | 'shared_only'
   const [excludeMode, setExcludeMode] = useState<ExcludeMode>(
     transaction?.exclude_mode ?? (transaction?.exclude_from_budget ? 'all' : 'none')
@@ -311,6 +327,78 @@ export default function TransactionModal({ transaction, accounts, categories, pe
     }
   })
 
+  const converts = isCrossCurrencyTransfer || isOriginalMode
+  const rateFrom = isOriginalMode ? originalCurrency : accountCurrency
+  const rateTo = isCrossCurrencyTransfer ? destCurrency : isOriginalMode ? accountCurrency : baseCurrency
+  const sourceAmount = parseFloat(amount) || 0
+  const bankValue = converts ? bankAmount : null
+  const storedRate = parseFloat(exchangeRate) || 1
+  const effectiveRate = bankValue !== null && sourceAmount > 0 && parseFloat(bankValue) > 0
+    ? parseFloat(bankValue) / sourceAmount
+    : storedRate
+  const convertedAmount = Math.round(sourceAmount * storedRate * 100) / 100
+  const convertedText = bankValue ?? (convertedAmount > 0 ? convertedAmount.toFixed(2) : '')
+  // Always quoted as "1 strong currency = N", so it never reads 0.0539
+  const rateInverted = rateDraft?.inverted ?? effectiveRate < 1
+  const rateText = rateDraft?.text ?? String(Number((rateInverted ? 1 / effectiveRate : effectiveRate).toFixed(4)))
+
+  function onRateChange(text: string) {
+    setRateDraft({ text, inverted: rateInverted })
+    const typed = parseFloat(text)
+    if (!(typed > 0)) return
+    userEditedRateRef.current = true
+    setFxRateSource('manual')
+    setBankAmount(null)
+    setExchangeRate(String(rateInverted ? 1 / typed : typed))
+  }
+
+  function resetRate() {
+    userEditedRateRef.current = false
+    setBankAmount(null)
+    setRateDraft(null)
+    setFxRateSource('account')
+    setRateNonce(n => n + 1)
+  }
+
+  function onAmountChange(value: string) {
+    setAmount(value)
+    setBankAmount(null)
+  }
+
+  function onAmountBlur() {
+    const v = evalExpr(amount)
+    if (v > 0) setAmount(String(v))
+  }
+
+  function onDestination(id: string) {
+    setDestId(id)
+    userEditedRateRef.current = false
+    setBankAmount(null)
+  }
+
+  function swapAccounts() {
+    if (!accId || !destId) return
+    // What arrived becomes what leaves
+    if (isCrossCurrencyTransfer && convertedText) setAmount(convertedText)
+    setAccId(destId)
+    onDestination(accId)
+  }
+
+  const rateStep = needsExchangeRate ? (
+    <RateStep
+      base={rateInverted ? rateTo : rateFrom}
+      quote={rateInverted ? rateFrom : rateTo}
+      value={rateText}
+      onChange={onRateChange}
+      onBlur={() => setRateDraft(null)}
+      note={bankValue !== null ? 'Calculada con tu monto'
+        : fxRateSource === 'historical' ? `Tasa BCE del ${date.slice(0, 10)}`
+        : fxRateSource === 'manual' ? 'Tasa escrita por ti'
+        : 'Se guarda con el movimiento'}
+      onReset={bankValue !== null || fxRateSource === 'manual' ? resetRate : undefined}
+    />
+  ) : null
+
   function buildReceivableData(): import('@/lib/types').SplitData | null {
     if (!receivableEnabled || type !== 'TR-INGRESO' || !receivablePersonId) return null
     const person = otherPeople.find(p => p.id === receivablePersonId)
@@ -338,8 +426,10 @@ export default function TransactionModal({ transaction, accounts, categories, pe
     const rate = parseFloat(exchangeRate) || 1
     const parsedRaw = parseFloat(rawAmount) || 0
     // When entering in original currency: convert to account currency for storage
+    const bankFigure = bankValue !== null ? Math.round((parseFloat(bankValue) || 0) * 100) / 100 : 0
+    const toConverted = (value: number) => bankFigure > 0 ? bankFigure : Math.round(value * rate * 100) / 100
     const effectiveAmount = isOriginalMode
-      ? String(Math.round(parsedRaw * rate * 100) / 100)
+      ? String(toConverted(parsedRaw))
       : rawAmount
     const form = {
       concept, type,
@@ -362,9 +452,7 @@ export default function TransactionModal({ transaction, accounts, categories, pe
         : needsExchangeRate ? rate : 1,
       original_amount: isOriginalMode ? parsedRaw : undefined,
       original_currency: isOriginalMode ? originalCurrency : undefined,
-      destination_amount: isCrossCurrencyTransfer
-        ? Math.round(parsedRaw * rate * 100) / 100
-        : undefined,
+      destination_amount: isCrossCurrencyTransfer ? toConverted(parsedRaw) : undefined,
     }
     startTransition(async () => {
       const res = isEdit && transaction
@@ -475,7 +563,40 @@ export default function TransactionModal({ transaction, accounts, categories, pe
               ))}
             </div>
 
+            {/* Transfer: each amount next to its account, the rate between them */}
+            {type === 'TR-TRANSFER' && (
+              <div className="space-y-2">
+                <MoneyBox
+                  label="Envías" currency={accountCurrency} color="var(--f-text)"
+                  value={amount} onChange={onAmountChange} onBlur={onAmountBlur}
+                  accounts={accounts} accountId={accId}
+                  onAccount={id => { setAccId(id); if (id === destId) onDestination('') }}
+                />
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={swapAccounts}
+                    disabled={!accId || !destId}
+                    aria-label="Invertir cuentas"
+                    className="w-11 h-11 rounded-full flex items-center justify-center flex-shrink-0 active:scale-90 transition-transform disabled:opacity-30"
+                    style={{ background: 'var(--f-transfer-bg)', border: '1px solid var(--f-transfer-border)', color: 'var(--f-transfer)' }}
+                  >
+                    <i className="fa-solid fa-arrows-up-down" />
+                  </button>
+                  {isCrossCurrencyTransfer && rateStep}
+                </div>
+                <MoneyBox
+                  label="Recibes" currency={destCurrency} color="var(--f-transfer)"
+                  value={isCrossCurrencyTransfer ? convertedText : amount}
+                  onChange={isCrossCurrencyTransfer ? setBankAmount : onAmountChange}
+                  accounts={accounts.filter(a => a.id !== accId)} accountId={destId}
+                  onAccount={onDestination}
+                />
+              </div>
+            )}
+
             {/* Amount — big centered display */}
+            {type !== 'TR-TRANSFER' && (
             <div className="text-center">
               <p className="text-[12px] font-black tracking-[3px] uppercase mb-3" style={{ color: 'var(--f-text-4)' }}>
                 {iOweEnabled ? 'Total que debo' : 'Monto'}
@@ -489,42 +610,36 @@ export default function TransactionModal({ transaction, accounts, categories, pe
                 </div>
               ) : (
                 <div className="relative flex items-center justify-center">
-                  {type !== 'TR-TRANSFER' ? (
-                    <div className="absolute left-2">
-                      <CurrencyPicker
-                        value={originalCurrency}
-                        onChange={code => {
-                          if (code !== originalCurrency) {
-                            userEditedCurrencyRef.current = true
-                            userEditedRateRef.current = false
-                            setOriginalCurrency(code)
-                            setFxRateSource('account')
-                          }
-                        }}
-                        renderTrigger={({ code, open }) => (
-                          <button
-                            type="button"
-                            onClick={open}
-                            className="text-[16px] font-black bg-transparent border-none outline-none cursor-pointer"
-                            style={{ color: isOriginalMode ? cfg.color : 'var(--f-text-3)' }}
-                          >
-                            {code}
-                          </button>
-                        )}
-                      />
-                    </div>
-                  ) : (
-                    <span className="absolute left-2 text-[16px] font-black tracking-wider" style={{ color: 'var(--f-transfer)' }}>{accountCurrency}</span>
-                  )}
+                  <div className="absolute left-2">
+                    <CurrencyPicker
+                      value={originalCurrency}
+                      onChange={code => {
+                        if (code !== originalCurrency) {
+                          userEditedCurrencyRef.current = true
+                          userEditedRateRef.current = false
+                          setBankAmount(null)
+                          setOriginalCurrency(code)
+                          setFxRateSource('account')
+                        }
+                      }}
+                      renderTrigger={({ code, open }) => (
+                        <button
+                          type="button"
+                          onClick={open}
+                          className="text-[16px] font-black bg-transparent border-none outline-none cursor-pointer"
+                          style={{ color: isOriginalMode ? cfg.color : 'var(--f-text-3)' }}
+                        >
+                          {code}
+                        </button>
+                      )}
+                    />
+                  </div>
                   <input
                     type="text"
                     inputMode="decimal"
                     value={amount}
-                    onChange={e => setAmount(e.target.value)}
-                    onBlur={() => {
-                      const v = evalExpr(amount)
-                      if (v > 0) setAmount(String(v))
-                    }}
+                    onChange={e => onAmountChange(e.target.value)}
+                    onBlur={onAmountBlur}
                     placeholder="0.00"
                     className="bg-transparent border-none outline-none text-[44px] font-black tabular-nums text-center w-full max-w-[280px]"
                     style={{ color: amount ? cfg.color : 'var(--f-text-4)' }}
@@ -539,6 +654,20 @@ export default function TransactionModal({ transaction, accounts, categories, pe
                 }}
               />
             </div>
+            )}
+
+            {/* Conversion — right under the amount it converts */}
+            {type !== 'TR-TRANSFER' && needsExchangeRate && (
+              <div className="space-y-2">
+                {rateStep}
+                {isOriginalMode && (
+                  <MoneyBox
+                    label={type === 'TR-INGRESO' ? 'Recibes' : 'Te cobran'} currency={accountCurrency} color="var(--f-text)"
+                    value={convertedText} onChange={setBankAmount}
+                  />
+                )}
+              </div>
+            )}
 
             {/* Concept */}
             <div>
@@ -619,9 +748,10 @@ export default function TransactionModal({ transaction, accounts, categories, pe
             )}
 
             {/* Account */}
+            {type !== 'TR-TRANSFER' && (
             <div>
               <p className="text-[11px] font-black tracking-[2px] uppercase mb-2" style={{ color: 'var(--f-text-4)' }}>
-                {type === 'TR-TRANSFER' ? 'Cuenta origen' : iOweEnabled ? 'Pagaré con' : 'Cuenta'}
+                {iOweEnabled ? 'Pagaré con' : 'Cuenta'}
               </p>
               <select
                 value={accId}
@@ -636,110 +766,11 @@ export default function TransactionModal({ transaction, accounts, categories, pe
               >
                 <option value="">Seleccionar cuenta</option>
                 {accounts.map(acc => (
-                  <option key={acc.id} value={acc.id}>{acc.name}</option>
+                  <option key={acc.id} value={acc.id}>{acc.name} · {acc.currency ?? 'MXN'}</option>
                 ))}
               </select>
             </div>
 
-            {/* Exchange rate — expenses/income only (not cross-currency transfers, those show after destination) */}
-            {needsExchangeRate && !isCrossCurrencyTransfer && (
-              <div>
-                <p className="text-[11px] font-black tracking-[2px] uppercase mb-2" style={{ color: 'var(--f-text-4)' }}>
-                  Tipo de cambio
-                  <span className="ml-1.5 normal-case font-semibold tracking-normal" style={{ color: 'var(--f-text-3)' }}>
-                    1 {isOriginalMode ? originalCurrency : accountCurrency} = ? {isOriginalMode ? accountCurrency : baseCurrency}
-                  </span>
-                </p>
-                <input
-                  type="number"
-                  min="0.000001"
-                  step="0.01"
-                  value={exchangeRate}
-                  onChange={e => { userEditedRateRef.current = true; setFxRateSource('manual'); setExchangeRate(e.target.value) }}
-                  placeholder="Ej: 18.50"
-                  className="w-full rounded-[14px] px-4 py-3 text-[16px] font-bold outline-none"
-                  style={{
-                    background: 'var(--f-bg-input)',
-                    border: '1px solid var(--f-line)',
-                    color: 'var(--f-text)',
-                    colorScheme: 'dark',
-                  }}
-                />
-                {isOriginalMode && (parseFloat(amount) || 0) > 0 && (
-                  <p className="text-[12px] font-bold mt-1.5 px-1" style={{ color: 'var(--f-text-3)' }}>
-                    ≈ {formatCurrency(Math.round((parseFloat(amount) || 0) * (parseFloat(exchangeRate) || 1) * 100) / 100, accountCurrency)} {accountCurrency}
-                  </p>
-                )}
-                <p className="text-[11px] font-semibold mt-1 px-1" style={{ color: 'var(--f-text-4)' }}>
-                  {fxRateSource === 'historical'
-                    ? `Tasa BCE del ${date.slice(0, 10)} · edita si es necesario`
-                    : fxRateSource === 'manual'
-                    ? 'Tasa manual'
-                    : 'Se guarda con el movimiento para mantener el historial exacto'}
-                </p>
-              </div>
-            )}
-
-            {/* Destination */}
-            {type === 'TR-TRANSFER' && (
-              <div>
-                <p className="text-[11px] font-black tracking-[2px] uppercase mb-2" style={{ color: 'var(--f-text-4)' }}>
-                  Cuenta destino
-                </p>
-                <select
-                  value={destId}
-                  onChange={e => { setDestId(e.target.value); userEditedRateRef.current = false }}
-                  className="w-full rounded-[14px] px-4 py-3 text-[16px] font-bold outline-none appearance-none"
-                  style={{
-                    background: 'var(--f-bg-input)',
-                    border: '1px solid var(--f-transfer)',
-                    color: 'var(--f-text)',
-                    colorScheme: 'dark',
-                  }}
-                >
-                  <option value="">Selecciona cuenta destino</option>
-                  {accounts.filter(a => a.id !== accId).map(acc => (
-                    <option key={acc.id} value={acc.id}>{acc.name} {acc.currency !== accountCurrency ? `(${acc.currency})` : ''}</option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            {/* Exchange rate for cross-currency transfers — shown after destination picker */}
-            {isCrossCurrencyTransfer && (
-              <div>
-                <p className="text-[11px] font-black tracking-[2px] uppercase mb-2" style={{ color: 'var(--f-text-4)' }}>
-                  Tipo de cambio
-                  <span className="ml-1.5 normal-case font-semibold tracking-normal" style={{ color: 'var(--f-transfer)' }}>
-                    1 {accountCurrency} = ? {destCurrency}
-                  </span>
-                </p>
-                <input
-                  type="number"
-                  min="0.000001"
-                  step="0.01"
-                  value={exchangeRate}
-                  onChange={e => { userEditedRateRef.current = true; setFxRateSource('manual'); setExchangeRate(e.target.value) }}
-                  placeholder="Ej: 0.052"
-                  className="w-full rounded-[14px] px-4 py-3 text-[16px] font-bold outline-none"
-                  style={{
-                    background: 'var(--f-bg-input)',
-                    border: '1px solid var(--f-transfer)',
-                    color: 'var(--f-text)',
-                    colorScheme: 'dark',
-                  }}
-                />
-                {(parseFloat(amount) || 0) > 0 && (
-                  <p className="text-[12px] font-bold mt-1.5 px-1" style={{ color: 'var(--f-transfer)' }}>
-                    Destino ≈ {formatCurrency(Math.round((parseFloat(amount) || 0) * (parseFloat(exchangeRate) || 1) * 100) / 100, destCurrency)} {destCurrency}
-                  </p>
-                )}
-                <p className="text-[11px] font-semibold mt-1 px-1" style={{ color: 'var(--f-text-4)' }}>
-                  {fxRateSource === 'historical'
-                    ? `Tasa BCE del ${date.slice(0, 10)} · edita si es necesario`
-                    : 'Tasa manual — se guarda para mantener el historial exacto'}
-                </p>
-              </div>
             )}
 
             {/* Date — overflow-hidden on wrapper forces the native datetime-local to stay within bounds on iOS */}
