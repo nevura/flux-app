@@ -534,7 +534,14 @@ export default function InsightsClient({ transactions, categories, monthlySummar
                   const expH = Math.round((row.expenses / maxBar) * 92)
                   const isCurrent = row.year === year && row.month === month
                   return (
-                    <div key={i} className="flex-1 flex flex-col items-center gap-1">
+                    <button
+                      key={`${row.year}-${row.month}`}
+                      type="button"
+                      disabled={isCurrent}
+                      onClick={() => navigatePicker(row.year, row.month)}
+                      aria-label={`Ver ${MONTHS_ES[row.month - 1]} ${row.year}`}
+                      className="flex-1 flex flex-col items-center gap-1 transition-transform enabled:cursor-pointer enabled:active:scale-95"
+                    >
                       <div className="w-full flex items-end gap-0.5" style={{ height: 92 }}>
                         <GrowBar target={incH} color={isCurrent ? 'var(--f-income)' : 'rgba(48,209,88,0.35)'} />
                         <GrowBar target={expH} color={isCurrent ? 'var(--f-expense)' : 'rgba(255,69,58,0.35)'} />
@@ -547,7 +554,7 @@ export default function InsightsClient({ transactions, categories, monthlySummar
                           {row.year.toString().slice(2)}
                         </p>
                       </div>
-                    </div>
+                    </button>
                   )
                 })}
               </div>
