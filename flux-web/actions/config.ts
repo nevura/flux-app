@@ -314,6 +314,7 @@ export async function chargeScheduled(id: string, skip: boolean) {
       transaction_date: today,
       is_validated: true,
       scheduled_id: id,
+      split_data: sched.split_data ?? null,
     })
     if (txErr) return { error: txErr.message }
   }

@@ -1,9 +1,11 @@
 'use client'
 
-import { useState, useTransition } from 'react'
+import { useEffect, useState, useTransition } from 'react'
 import { toast } from 'sonner'
-import { applyAdjustment } from '@/actions/config'
-import { formatCurrency, getPaymentMethod } from '@/lib/utils'
+import { applyAdjustment, chargeScheduled } from '@/actions/config'
+import { confirmTransaction } from '@/actions/transactions'
+import { createClient } from '@/lib/supabase/client'
+import { formatCurrency, formatDateShort, getPaymentMethod, getMexicoNow } from '@/lib/utils'
 import { useBottomSheetSwipe } from '@/lib/hooks/useBottomSheetSwipe'
 import { useBodyScrollLock } from '@/lib/hooks/useBodyScrollLock'
 import type { AccountWithBalance } from '@/lib/types'
@@ -20,6 +22,58 @@ function evalMath(expr: string): number | null {
   }
 }
 
+// Something Flux knows about that the bank may or may not show yet
+interface PendingItem {
+  id: string
+  kind: 'unconfirmed' | 'scheduled' // unconfirmed is already in the balance, scheduled is not
+  name: string
+  date: string
+  effects: Record<string, number> // account id → signed amount
+}
+
+const SCHEDULED_DAYS_AHEAD = 7
+
+async function loadPending(accountIds: string[]): Promise<PendingItem[]> {
+  const supabase = createClient()
+  const ids = accountIds.join(',')
+  const touches = `account_id.in.(${ids}),destination_account_id.in.(${ids})`
+  const limit = new Date(getMexicoNow().slice(0, 10) + 'T12:00:00Z')
+  limit.setUTCDate(limit.getUTCDate() + SCHEDULED_DAYS_AHEAD)
+
+  const [tx, sched] = await Promise.all([
+    supabase.from('transactions')
+      .select('id, concept, type, category_id, amount, adjustment, destination_amount, account_id, destination_account_id, transaction_date')
+      .eq('is_validated', false).or(touches).order('transaction_date'),
+    supabase.from('scheduled_transactions')
+      .select('id, name, type, amount, account_id, destination_account_id, next_charge_date')
+      .eq('status', 'ACTIVO').lte('next_charge_date', limit.toISOString().slice(0, 10))
+      .or(touches).order('next_charge_date'),
+  ])
+  if (tx.error || sched.error) throw tx.error ?? sched.error
+
+  const unconfirmed: PendingItem[] = (tx.data ?? [])
+    // Past adjustments are unconfirmed too, but they already mirror the bank
+    .filter(t => t.category_id !== 'CAT-AUDIT')
+    .map(t => {
+      const effects: Record<string, number> = { [t.account_id]: Number(t.adjustment) }
+      if (t.type === 'TR-TRANSFER' && t.destination_account_id) {
+        effects[t.destination_account_id] = Number(t.destination_amount ?? t.amount)
+      }
+      return { id: t.id, kind: 'unconfirmed' as const, name: t.concept, date: t.transaction_date, effects }
+    })
+    .filter(p => Object.values(p.effects).some(v => v !== 0))
+
+  const scheduled: PendingItem[] = (sched.data ?? []).map(s => {
+    const effects: Record<string, number> = {
+      [s.account_id]: s.type === 'TR-INGRESO' ? Number(s.amount) : -Number(s.amount),
+    }
+    if (s.type === 'TR-TRANSFER' && s.destination_account_id) effects[s.destination_account_id] = Number(s.amount)
+    return { id: s.id, kind: 'scheduled' as const, name: s.name, date: s.next_charge_date, effects }
+  })
+
+  return [...unconfirmed, ...scheduled]
+}
+
 interface Props {
   accounts: AccountWithBalance[]
   onClose: () => void
@@ -29,6 +83,37 @@ export default function AuditModal({ accounts, onClose }: Props) {
   const [inputs, setInputs] = useState<Record<string, string>>({})
   const [isPending, startTransition] = useTransition()
   const [closing, setClosing] = useState(false)
+
+  const [pending, setPending] = useState<PendingItem[] | null>(null)
+  const [inBank, setInBank] = useState<Set<string>>(new Set())
+  // Already saved in this session, so a retry after an error doesn't charge twice
+  const [applied, setApplied] = useState<Set<string>>(new Set())
+
+  useEffect(() => {
+    loadPending(accounts.map(a => a.id))
+      .then(setPending)
+      .catch(() => toast.error('No se pudieron cargar los pendientes. Cierra e intenta de nuevo.'))
+    // Load once per opening: accounts is a new array on every dashboard reload
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  function toggleInBank(id: string) {
+    setInBank(prev => {
+      const next = new Set(prev)
+      if (!next.delete(id)) next.add(id)
+      return next
+    })
+  }
+
+  // What the bank should show if Flux is right: drop unconfirmed items the bank
+  // doesn't have yet, add scheduled ones it already charged
+  function expectedBalance(acc: AccountWithBalance): number {
+    return (pending ?? []).reduce((sum, p) => {
+      const effect = p.effects[acc.id] ?? 0
+      if (p.kind === 'unconfirmed') return inBank.has(p.id) ? sum : sum - effect
+      // Once registered it's part of acc.balance already
+      return inBank.has(p.id) && !applied.has(p.id) ? sum + effect : sum
+    }, acc.balance)
+  }
 
   function handleClose() {
     if (closing) return
@@ -48,28 +133,40 @@ export default function AuditModal({ accounts, onClose }: Props) {
   }
 
   function handleSubmit() {
+    if (!pending) return
     startTransition(async () => {
       const toApply = accounts
         .map(acc => {
           const isTDC = acc.payment_method_id === 'MP-TDC'
           const computed = getComputed(acc.id, isTDC)
           if (computed === null) return null
-          const delta = computed - acc.balance
+          const delta = Math.round((computed - expectedBalance(acc)) * 100) / 100
           if (Math.abs(delta) < 0.01) return null
           return { acc, delta }
         })
         .filter(Boolean) as { acc: AccountWithBalance; delta: number }[]
 
-      if (toApply.length === 0) {
+      const toRegister = pending.filter(p => inBank.has(p.id) && !applied.has(p.id))
+
+      if (toApply.length === 0 && toRegister.length === 0) {
         toast.info('Sin diferencias — ningún ajuste necesario')
         return
       }
 
+      for (const p of toRegister) {
+        const res = p.kind === 'scheduled' ? await chargeScheduled(p.id, false) : await confirmTransaction(p.id)
+        if (res.error) { toast.error(`${p.name}: ${res.error}`); return }
+        setApplied(prev => new Set(prev).add(p.id))
+      }
       for (const { acc, delta } of toApply) {
         const res = await applyAdjustment(acc.id, acc.name, delta)
         if (res.error) { toast.error(`${acc.name}: ${res.error}`); return }
       }
-      toast.success(`${toApply.length} ajuste(s) aplicado(s)`)
+      toast.success([
+        toRegister.length && `${toRegister.length} movimiento(s) registrado(s)`,
+        toApply.length && `${toApply.length} ajuste(s) aplicado(s)`,
+      ].filter(Boolean).join(' · '))
+      window.dispatchEvent(new CustomEvent('flux:refresh'))
       handleClose()
     })
   }
@@ -115,7 +212,8 @@ export default function AuditModal({ accounts, onClose }: Props) {
               const isTDC = acc.payment_method_id === 'MP-TDC'
               const method = getPaymentMethod(acc.payment_method_id)
               const computed = getComputed(acc.id, isTDC)
-              const delta = computed !== null ? computed - acc.balance : null
+              const delta = computed !== null ? computed - expectedBalance(acc) : null
+              const items = (pending ?? []).filter(p => acc.id in p.effects)
               const hasChange = delta !== null && Math.abs(delta) >= 0.01
 
               return (
@@ -140,6 +238,51 @@ export default function AuditModal({ accounts, onClose }: Props) {
                       {isTDC ? `-${formatCurrency(Math.abs(acc.balance), acc.currency ?? 'MXN')}` : formatCurrency(acc.balance, acc.currency ?? 'MXN')}
                     </p>
                   </div>
+
+                  {items.length > 0 && (
+                    <div className="mb-3">
+                      <p className="text-[13px] font-bold mb-1.5" style={{ color: 'var(--f-text-3)' }}>
+                        ¿Ya aparece en tu banco?
+                      </p>
+                      <div className="space-y-1">
+                        {items.map(p => {
+                          const checked = inBank.has(p.id)
+                          const effect = p.effects[acc.id]
+                          return (
+                            <button
+                              key={p.id}
+                              type="button"
+                              onClick={() => toggleInBank(p.id)}
+                              disabled={isPending || applied.has(p.id)}
+                              aria-pressed={checked}
+                              className="w-full flex items-center gap-2.5 text-left rounded-[10px] px-2.5 py-2 active:scale-[0.98] transition-transform"
+                              style={{
+                                background: checked ? 'var(--f-accent-bg)' : 'transparent',
+                                border: `1px solid ${checked ? 'var(--f-accent-border)' : 'var(--f-line)'}`,
+                              }}
+                            >
+                              <i className={checked ? 'fa-solid fa-square-check' : 'fa-regular fa-square'} style={{ color: checked ? 'var(--f-blue)' : 'var(--f-text-4)' }} />
+                              <span className="flex-1 min-w-0">
+                                <span className="block text-[14px] font-bold truncate" style={{ color: 'var(--f-text)' }}>{p.name}</span>
+                                <span className="block text-[11px]" style={{ color: 'var(--f-text-3)' }}>
+                                  {p.kind === 'scheduled' ? 'Programado' : 'Por confirmar'} · {formatDateShort(p.date.slice(0, 10) + 'T12:00:00')}
+                                </span>
+                              </span>
+                              <span className="text-[14px] font-black tabular-nums flex-shrink-0" style={{ color: effect > 0 ? 'var(--f-income)' : 'var(--f-expense)' }}>
+                                {effect > 0 ? '+' : ''}{formatCurrency(effect, acc.currency ?? 'MXN')}
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                      <p className="text-[13px] font-bold mt-2" style={{ color: 'var(--f-text-3)' }}>
+                        {isTDC ? 'Tu banco debería mostrar una deuda de' : 'Tu banco debería mostrar'}{' '}
+                        <span className="tabular-nums" style={{ color: 'var(--f-text)' }}>
+                          {formatCurrency(isTDC ? -expectedBalance(acc) : expectedBalance(acc), acc.currency ?? 'MXN')}
+                        </span>
+                      </p>
+                    </div>
+                  )}
 
                   <div className="relative">
                     {isTDC && (
@@ -210,7 +353,7 @@ export default function AuditModal({ accounts, onClose }: Props) {
         >
           <button
             onClick={handleSubmit}
-            disabled={isPending}
+            disabled={isPending || !pending}
             className="w-full py-4 rounded-[16px] text-white text-[17px] font-black transition-all active:scale-[0.98] disabled:opacity-50"
             style={{ background: 'var(--f-blue)', boxShadow: 'var(--f-shadow-accent)' }}
           >
